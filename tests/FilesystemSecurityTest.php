@@ -14,6 +14,34 @@ use PHPUnit\Framework\TestCase;
 
 class FilesystemSecurityTest extends TestCase
 {
+    // Simuliert einen nach der Pfadfreigabe verschwundenen Dateieintrag mit werfendem Error-Handler.
+    public function testChmodReportsPathWhenErrorHandlerThrows(): void
+    {
+        $base = new PhoreTempDir();
+        $path = (string) $base . '/missing.txt';
+        $file = new class($path) extends \Phore\FileSystem\PhoreFile {
+            public function getFilesystemPathForOperation(string $operation, bool $allowMissingLeaf = true): string
+            {
+                return (string) $this->getUri();
+            }
+        };
+        set_error_handler(static function (int $severity, string $message): never {
+            throw new \Error($message, $severity);
+        });
+        try {
+            try {
+                $file->chmod(0600);
+                $this->fail('Expected chmod to fail.');
+            } catch (FilesystemException $error) {
+                $this->assertStringContainsString($path, $error->getMessage());
+                $this->assertInstanceOf(\Error::class, $error->getPrevious());
+                $this->assertStringContainsString('chmod()', $error->getMessage());
+            }
+        } finally {
+            restore_error_handler();
+        }
+    }
+
     public function testRootBoundaryRejectsSiblingAndAllowsOwnTree(): void
     {
         $base = new PhoreTempDir();

@@ -221,8 +221,14 @@ class PhoreFile extends PhoreUri
     public function chmod(int $mode): self
     {
         $path = $this->getFilesystemPathForOperation('chmod', false);
-        if (!@chmod($path, $mode)) {
-            throw new FilesystemException("Cannot chmod '{$this->getUri()}' to $mode.");
+        // Auch werfende Error-Handler müssen den tatsächlich verwendeten Dateipfad melden.
+        try {
+            $changed = @chmod($path, $mode);
+        } catch (\Throwable $error) {
+            throw new FilesystemException("Cannot chmod '$path' to $mode: " . $error->getMessage(), 0, $error);
+        }
+        if (!$changed) {
+            throw new FilesystemException("Cannot chmod '$path' to $mode.");
         }
 
         return $this;
