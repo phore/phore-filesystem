@@ -53,26 +53,6 @@ $file = $dir->withFileName('demo', 'txt')->set_contents('x');
 $dir->assertReadable()->assertWritable();
 $existingFile = $root->withSubPath('sub/demo.txt')->assertFile();
 
-// null verwendet die effektive Prozess-UID; eine explizite UID ist ebenfalls möglich.
-$uid = posix_geteuid();
-assert($existingFile->isOwnedBy());
-assert($existingFile->isOwnedBy($uid));
-assert(!$existingFile->isOwnedBy($uid + 1));
-assert($existingFile->assertOwnedBy() === $existingFile);
-assert($existingFile->assertOwnedBy($uid) === $existingFile);
-try {
-    $existingFile->assertOwnedBy($uid + 1);
-    throw new \LogicException('Unexpected owner was accepted');
-} catch (\Phore\FileSystem\Exception\FileAccessException $exception) {
-    assert(str_contains($exception->getMessage(), 'owner UID=' . $uid));
-}
-
-// Schreibbarkeit ist unabhängig vom Eigentümer; chmod nur für eigene Dateien.
-$existingFile->assertWritable();
-if ($existingFile->isOwnedBy()) {
-    $existingFile->chmod(0666);
-}
-
 // asFile()/asDirectory() wechseln nur den Objekttyp, sie bestaetigen keine Existenz.
 $futureDirectory = $root->withSubPath('later')->asDirectory();
 $futureDirectory->mkdir();

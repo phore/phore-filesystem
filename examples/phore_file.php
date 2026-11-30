@@ -12,6 +12,26 @@ $file = $dir->withFileName('demo', 'txt')->set_contents("A\n")->append_content('
 $text = $file->get_contents();
 assert($text === "A\nB");
 
+// null verwendet die effektive Prozess-UID; eine explizite UID ist ebenfalls möglich.
+$uid = posix_geteuid();
+assert($file->isOwnedBy());
+assert($file->isOwnedBy($uid));
+assert(!$file->isOwnedBy($uid + 1));
+assert($file->assertOwnedBy() === $file);
+assert($file->assertOwnedBy($uid) === $file);
+try {
+    $file->assertOwnedBy($uid + 1);
+    throw new \LogicException('Unexpected owner was accepted');
+} catch (\Phore\FileSystem\Exception\FileAccessException $exception) {
+    assert(str_contains($exception->getMessage(), 'owner UID=' . $uid));
+}
+
+// Schreibbarkeit ist unabhängig vom Eigentümer; chmod nur für eigene Dateien.
+$file->assertWritable();
+if ($file->isOwnedBy()) {
+    $file->chmod(0666);
+}
+
 $dirA = $file->withDirName();
 $dirB = $file->getDirname()->asDirectory();
 $basename = $file->getBasename();
