@@ -64,6 +64,18 @@ echo phore_uri("/tmp")->withSubPath("./some/other/file")
 phore_uri("/tmp")->assertIsFile()->assertIsWritable();
 ```
 
+## Ownership and write permissions
+
+- `isOwnedBy(?int $uid = null): bool` checks whether an existing path belongs to the given UID.
+- `assertOwnedBy(?int $uid = null): self` performs the same check and returns the object for fluent usage. On an ownership mismatch, it throws `FileAccessException` with the path, expected UID, actual owner UID and octal permissions.
+- With `null`, both methods use the **effective process UID** from `posix_geteuid()`, not the PHP script owner's UID. If POSIX support is unavailable, pass an explicit UID; automatic UID detection otherwise throws an exception.
+
+Both methods respect the bound filesystem restrictions. Missing or inaccessible paths can throw filesystem exceptions rather than returning `false`.
+
+Ownership and writability are independent: a file owned by another user may still be writable. Use `isOwnedBy()` to decide whether to attempt an optional `chmod()`; skip that permission change for foreign-owned files without preventing permitted writes. Use `assertOwnedBy()` only when foreign ownership is an actual error. Ownership alone does not guarantee that `chmod()` will succeed.
+
+`assertWritable()` reports the path, octal permissions, owner UID, effective process UID and whether the process user owns the path when it is not writable. The actual write operation can still fail after a successful check; these checks do not provide atomic guarantees against concurrent filesystem changes.
+
 ## Reading YAML
 
 ```php

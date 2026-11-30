@@ -636,10 +636,56 @@ class PhoreUri
     {
         $path = $this->getFilesystemPathForOperation('assertWritable', false);
         if (!is_writable($path)) {
-            throw new FileAccessException("Uri '{$this->uri}' is not writable.");
+            $stat = $this->ownershipStat($path);
+            $uid = $this->effectiveUid();
+            $ownership = $stat['uid'] === $uid ? 'owned by current process user' : 'not owned by current process user';
+            throw new FileAccessException(sprintf(
+                "Uri '%s' is not writable; %s; permissions=%04o, owner UID=%d, process UID=%d.",
+                $this->uri, $ownership, $stat['mode'] & 07777, $stat['uid'], $uid
+            ));
         }
 
         return $this;
+    }
+
+    /** Prüft den Eigentümer; null verwendet die effektive Prozess-UID. */
+    public function isOwnedBy(?int $uid = null): bool
+    {
+        $path = $this->getFilesystemPathForOperation('isOwnedBy', false);
+        return $this->ownershipStat($path)['uid'] === ($uid ?? $this->effectiveUid());
+    }
+
+    /** Bestätigt den Eigentümer oder wirft FileAccessException mit UID und Rechten. */
+    public function assertOwnedBy(?int $uid = null): self
+    {
+        $path = $this->getFilesystemPathForOperation('assertOwnedBy', false);
+        $stat = $this->ownershipStat($path);
+        $uid ??= $this->effectiveUid();
+        if ($stat['uid'] !== $uid) {
+            throw new FileAccessException(sprintf(
+                "Uri '%s' is not owned by UID %d; owner UID=%d, permissions=%04o.",
+                $this->uri, $uid, $stat['uid'], $stat['mode'] & 07777
+            ));
+        }
+        return $this;
+    }
+
+    private function effectiveUid(): int
+    {
+        if (!function_exists('posix_geteuid')) {
+            throw new FilesystemException("Cannot determine effective process UID for '{$this->uri}': posix_geteuid() unavailable.");
+        }
+        return posix_geteuid();
+    }
+
+    private function ownershipStat(string $path): array
+    {
+        clearstatcache(true, $path);
+        $stat = @stat($path);
+        if ($stat === false) {
+            throw new FileAccessException("Cannot read ownership and permissions for '{$this->uri}'.");
+        }
+        return $stat;
     }
 
     /**

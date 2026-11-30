@@ -14,6 +14,44 @@ use PHPUnit\Framework\TestCase;
 
 class FilesystemSecurityTest extends TestCase
 {
+    public function testOwnershipQueriesAndAssertions(): void
+    {
+        $base = new PhoreTempDir();
+        $file = $base->withSubPath('owned.txt')->asFile()->set_contents('content')->chmod(0640);
+        $uid = posix_geteuid();
+        self::assertTrue($file->isOwnedBy());
+        self::assertTrue($file->isOwnedBy($uid));
+        self::assertSame($file, $file->assertOwnedBy());
+        self::assertSame($file, $file->assertOwnedBy($uid));
+        self::assertFalse($file->isOwnedBy($uid + 1));
+        try {
+            $file->assertOwnedBy($uid + 1);
+            self::fail('Expected ownership assertion to fail');
+        } catch (\Phore\FileSystem\Exception\FileAccessException $error) {
+            self::assertStringContainsString((string) $file, $error->getMessage());
+            self::assertStringContainsString('owner UID=' . $uid, $error->getMessage());
+            self::assertStringContainsString('permissions=0640', $error->getMessage());
+        }
+    }
+
+    public function testNotWritableReportsOwnershipAndPermissions(): void
+    {
+        if (posix_geteuid() === 0) {
+            self::markTestSkipped('Root can write files regardless of mode');
+        }
+        $base = new PhoreTempDir();
+        $file = $base->withSubPath('readonly.txt')->asFile()->set_contents('content')->chmod(0444);
+        try {
+            $file->assertWritable();
+            self::fail('Expected writability assertion to fail');
+        } catch (\Phore\FileSystem\Exception\FileAccessException $error) {
+            self::assertStringContainsString((string) $file, $error->getMessage());
+            self::assertStringContainsString('permissions=0444', $error->getMessage());
+            self::assertStringContainsString('owner UID=' . posix_geteuid(), $error->getMessage());
+            self::assertStringContainsString('process UID=' . posix_geteuid(), $error->getMessage());
+        }
+    }
+
     // Simuliert einen nach der Pfadfreigabe verschwundenen Dateieintrag mit werfendem Error-Handler.
     public function testChmodReportsPathWhenErrorHandlerThrows(): void
     {
