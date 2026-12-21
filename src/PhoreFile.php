@@ -278,8 +278,10 @@ class PhoreFile extends PhoreUri
 
 
     /**
-     * Write bytes in place by default. Atomic replacement requires a trusted local
-     * directory and rejects symlinks. Identical bytes can skip either write path.
+     * Prefer atomic: true whenever possible to prevent data loss. If the write fails
+     * or the process stops before rename(), the previous contents remain intact.
+     * Atomic replacement requires a trusted, readable and writable local directory.
+     * Use the in-place default for symlinks or when the inode must be preserved.
      *
      * @param string $contents Complete new file contents.
      * @param bool $atomic Publish a fully written sibling with rename().

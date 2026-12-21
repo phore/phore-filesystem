@@ -6,13 +6,14 @@ require __DIR__ . '/../vendor/autoload.php';
 $root = new \Phore\FileSystem\PhoreTempDir();
 $dir = $root->withSubPath('data')->assertDirectory(true);
 
-// Normalfall: direkt schreiben und lesen, ohne exists(), Vorab-Guards oder try/catch.
+// Schreiben und anhängen, ohne vorab mit exists() zu prüfen.
 // Die Dateioperationen uebernehmen Zugriffspruefung, Locking und Fehlerdiagnose.
 $file = $dir->withFileName('demo', 'txt')->set_contents("A\n")->append_content('B');
 $text = $file->get_contents();
 assert($text === "A\nB");
 
-// Optional: identische Inhalte überspringen, geänderte Dateien atomar ersetzen.
+// Wenn möglich atomic: true verwenden. Bei einem Abbruch vor dem Austausch
+// bleibt der bisherige Inhalt erhalten. ifChanged überspringt identische Inhalte.
 $status = $dir->withFileName('status', 'txt');
 $status->set_contents('starting', atomic: true);
 $inode = fileinode($status->getUri());
