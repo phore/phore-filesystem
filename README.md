@@ -64,6 +64,54 @@ echo phore_uri("/tmp")->withSubPath("./some/other/file")
 phore_uri("/tmp")->assertIsFile()->assertIsWritable();
 ```
 
+## Writing files
+
+```php
+$file = phore_file('/var/lib/app/status.txt');
+$file->set_contents('starting');
+$file->set_contents('ready', atomic: true, ifChanged: true);
+```
+
+The parent directory must exist. Both flags default to `false` and can be
+used independently. The method returns the same file object for chaining.
+
+| Option | Effect |
+| --- | --- |
+| `atomic: true` | Write and sync a temporary sibling, then replace the target with one rename. Readers opening the path see either the old or the complete new content. |
+| `ifChanged: true` | Compare bytes under the lock and skip rewriting identical content, preserving the modification time. A missing file is created even for empty content. |
+
+By default, writes lock and update the existing file in place, following
+symlinks subject to the configured restrictions. Atomic writes instead lock
+the parent directory, serializing atomic writers in that directory. Use a
+trusted, readable and writable local directory supporting flock and rename.
+Do not mix atomic replacements with concurrent in-place writes or appends
+to the same path. They use different locks.
+
+**Sensitive data:** Use a trusted directory. PHP creates the temporary file
+with at most `0600`. The writer rejects a fallback to a different directory
+and verifies the file identity on reopen and before replacement. These checks
+cannot protect against arbitrary concurrent changes in an untrusted directory.
+
+Atomic writes reject symlink targets and special files. Existing targets must
+be writable. Owner, group and ordinary permission bits are preserved or the
+write fails. New atomic targets keep the private temporary file mode
+(`0600` or stricter). Set broader permissions explicitly if required.
+Open handles and other hard links still point to the old inode. ACLs, extended
+attributes and special mode bits are not copied. Use in-place writes when
+the inode must stay the same, for example for a bind-mounted file.
+
+There is no fallback to truncating the target. Temporary names follow
+`.phore-atomic-<target>-<random>`. The target identifier is the first 24 hex
+characters of SHA-256 over the target basename alone. File contents never
+enter the name. PHP's `tempnam()` supplies the random suffix. Reserve this
+namespace exclusively for the writer. A normal failure removes the temporary file.
+After a hard stop, the next atomic call for that target removes matching leftovers
+under the directory lock, even when the content is unchanged. Recovery
+requires an effective UID check (ext-posix). Links, non-regular files and
+files owned by another user are left untouched and the write fails.
+Atomic visibility does not guarantee persistence after power loss or enable
+the separate `requireAtomicContainment` security policy.
+
 ## Ownership and write permissions
 
 The following ownership methods belong to `PhoreFile`, not `PhoreUri`.

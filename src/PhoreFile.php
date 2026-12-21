@@ -18,6 +18,7 @@ use Phore\FileSystem\Exception\FileNotFoundException;
 use Phore\FileSystem\Exception\FileParsingException;
 use Phore\FileSystem\Exception\FilesystemException;
 use Phore\FileSystem\Exception\PathOutOfBoundsException;
+use Phore\FileSystem\Helper\AtomicFileWriter;
 use Phore\Hydrator\Ex\InvalidStructureException;
 
 
@@ -152,16 +153,26 @@ class PhoreFile extends PhoreUri
 
 
 
-    private function _write_content_locked ($content, bool $append = false)
+    private function _write_content_locked($content, bool $append = false, bool $ifChanged = false): void
     {
         $this->validate();
         $stream = $this->fopen("a+");
         $stream->flock(LOCK_EX);
-        if ($append === false)
-            $stream->truncate(0);
-        $stream->fwrite($content);
-        $stream->datasync();
-        $stream->close();
+        try {
+            if ($ifChanged) {
+                $stream->rewind();
+                if ($stream->getContents() === $content) {
+                    return;
+                }
+            }
+            if (!$append) {
+                $stream->truncate(0);
+            }
+            $stream->fwrite($content);
+            $stream->datasync();
+        } finally {
+            $stream->close();
+        }
     }
 
     /**
@@ -266,13 +277,35 @@ class PhoreFile extends PhoreUri
 
 
 
-    public function set_contents(string $contents): self
-    {
-        $this->_write_content_locked($contents);
+    /**
+     * Prefer atomic: true whenever possible to prevent data loss. If the write fails
+     * or the process stops before rename(), the previous contents remain intact.
+     * Atomic replacement requires a trusted, readable and writable local directory.
+     * Atomic writes create private temporary files. New targets keep mode 0600
+     * or stricter permissions. Existing targets retain their ordinary mode bits.
+     * Use the in-place default for symlinks or when the inode must be preserved.
+     *
+     * @param string $contents Complete new file contents.
+     * @param bool $atomic Publish a fully written sibling with rename().
+     * @param bool $ifChanged Skip rewriting identical contents under the lock.
+     * @return self The same file object for chaining.
+     * @throws FilesystemException If validation, locking or writing fails.
+     * @example $file->set_contents('ready', atomic: true, ifChanged: true);
+     * @see self::append_content()
+     */
+    public function set_contents(
+        string $contents,
+        bool $atomic = false,
+        bool $ifChanged = false
+    ): self {
+        if ($atomic) {
+            (new AtomicFileWriter($this))->write($contents, $ifChanged);
+        } else {
+            $this->_write_content_locked($contents, ifChanged: $ifChanged);
+        }
 
         return $this;
     }
-
 
     public function chmod(int $mode): self
     {
