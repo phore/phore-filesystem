@@ -94,8 +94,13 @@ Open handles and other hard links still point to the old inode. ACLs, extended
 attributes and special mode bits are not copied. Use in-place writes when
 the inode must stay the same, for example for a bind-mounted file.
 
-There is no fallback to truncating the target. Normal failures clean up the
-temporary file, but a killed process can leave a hidden `.phore-*.tmp` file.
+There is no fallback to truncating the target. Each target reserves one sibling named
+`.phore-atomic-<SHA-256 of the target basename>.tmp`. Keep that namespace
+free of application files. A normal failure removes the temporary file.
+After a hard stop, the next atomic call for that target removes the leftover
+under the directory lock, even when the content is unchanged. Recovery
+requires an effective UID check (ext-posix). Links, non-regular files and
+files owned by another user are left untouched and the write fails.
 Atomic visibility does not guarantee persistence after power loss or enable
 the separate `requireAtomicContainment` security policy.
 
