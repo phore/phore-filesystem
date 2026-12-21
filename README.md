@@ -87,6 +87,14 @@ trusted, readable and writable local directory supporting flock and rename.
 Do not mix atomic replacements with concurrent in-place writes or appends
 to the same path. They use different locks.
 
+**Sensitive data:** Use atomic writes for secrets only in a directory
+accessible exclusively to trusted processes. PHP creates the temporary
+file with permissions determined by the process umask or inherited ACLs.
+Before the writer applies `0600`, another process may be able to open the
+empty file and later read the data through that handle. The final target's
+permissions do not close this window. A single write can expose data.
+Frequent writes give other processes more opportunities.
+
 Atomic writes reject symlink targets and special files. Existing targets must
 be writable. Owner, group and ordinary permission bits are preserved or the
 write fails. New files use normal creation permissions subject to umask.
