@@ -18,6 +18,7 @@ final class AtomicFileWriterTest extends TestCase
     private PhoreFile $file;
     private AtomicFileWriter $writer;
     private string $path;
+    private string $prefix;
     private string $temp;
 
     protected function setUp(): void
@@ -26,12 +27,14 @@ final class AtomicFileWriterTest extends TestCase
         $this->file = $this->dir->withFileName('app.conf');
         $this->writer = new AtomicFileWriter($this->file);
         $this->path = $this->file->getUri();
-        $this->temp = $this->dir . '/.phore-atomic-' . hash('sha256', 'app.conf') . '.tmp';
+        $this->prefix = '.phore-atomic-' . substr(hash('sha256', 'app.conf'), 0, 24) . '-';
+        $this->temp = $this->dir . '/' . $this->prefix . 'A1b2C3';
     }
 
     public function testCreatesEmptyFileAndReplacesItWithOriginalPermissions(): void
     {
         $this->writer->write('', ifChanged: true);
+        self::assertSame(0600, fileperms($this->path) & 0777);
         $this->file->chmod(0640);
         $before = stat($this->path);
         $this->writer->write("new\0bytes");
@@ -42,7 +45,7 @@ final class AtomicFileWriterTest extends TestCase
         self::assertSame($before['gid'], $after['gid']);
         self::assertSame(0640, $after['mode'] & 0777);
         self::assertSame("new\0bytes", $this->file->get_contents());
-        self::assertFileDoesNotExist($this->temp);
+        self::assertSame([], glob($this->dir . '/' . $this->prefix . '*'));
     }
 
     public function testRecoversInterruptedWriteEvenWhenContentMatches(): void
@@ -50,13 +53,93 @@ final class AtomicFileWriterTest extends TestCase
         $this->file->set_contents('same');
         $inode = fileinode($this->path);
         file_put_contents($this->temp, 'interrupted');
+        $second = tempnam((string) $this->dir, $this->prefix);
+        $other = tempnam((string) $this->dir, '.phore-atomic-other-');
         $this->writer->write('same', ifChanged: true);
         clearstatcache();
 
-        self::assertFileDoesNotExist($this->temp);
+        self::assertSame([], glob($this->dir . '/' . $this->prefix . '*'));
+        self::assertFileDoesNotExist($second);
+        self::assertFileExists($other);
         self::assertSame($inode, fileinode($this->path));
         $this->writer->write('same');
         self::assertNotSame($inode, fileinode($this->path));
+    }
+
+    public function testTemporaryNamesDependOnTargetAndRandomSuffixOnly(): void
+    {
+        $names = [];
+        $file = $this->getMockBuilder(PhoreFile::class)
+            ->setConstructorArgs([$this->path])
+            ->onlyMethods(['withFileName'])
+            ->getMock();
+        $file->expects(self::exactly(2))->method('withFileName')
+            ->willReturnCallback(function (string $name) use (&$names): PhoreFile {
+                $names[] = $name;
+                self::assertStringStartsWith($this->prefix, $name);
+                $temp = $this->file->withFileName($name);
+                self::assertSame(0600, fileperms($temp->getUri()) & 0777);
+                self::assertSame(0, filesize($temp->getUri()));
+                return $temp;
+            });
+        $writer = new AtomicFileWriter($file);
+        $writer->write('first');
+        $writer->write('second');
+        self::assertNotSame($names[0], $names[1]);
+        self::assertSame('second', $this->file->get_contents());
+    }
+
+    public function testRejectsTempnamFallbackAndRemovesEmptyFile(): void
+    {
+        $this->file->set_contents('original');
+        // Nur im Kindprozess den Fallback in ein anderes Verzeichnis simulieren.
+        $code = <<<'PHP'
+            namespace Phore\FileSystem\Helper;
+            function tempnam(string $directory, string $prefix): string {
+                $path = \tempnam($directory . '/fallback', $prefix);
+                echo $path;
+                return $path;
+            }
+            require $argv[1];
+            try {
+                (new AtomicFileWriter(\phore_file($argv[2])))->write('private');
+                exit(2);
+            } catch (\Phore\FileSystem\Exception\FileAccessException $error) {
+                exit(str_contains($error->getMessage(), 'Unexpected temporary path') ? 0 : 3);
+            }
+            PHP;
+        mkdir($this->dir . '/fallback');
+        $command = [PHP_BINARY, '-r', $code, dirname(__DIR__) . '/vendor/autoload.php', $this->path];
+        $process = proc_open($command, [1 => ['pipe', 'w'], 2 => STDERR], $pipes);
+        $fallback = stream_get_contents($pipes[1]);
+        fclose($pipes[1]);
+        self::assertSame(0, proc_close($process));
+        self::assertStringStartsWith($this->dir . '/fallback/', $fallback);
+        self::assertFileDoesNotExist($fallback);
+        self::assertSame('original', $this->file->get_contents());
+    }
+
+    public function testRejectsAReplacedTemporaryFileBeforeWriting(): void
+    {
+        $this->file->set_contents('original');
+        $file = $this->getMockBuilder(PhoreFile::class)
+            ->setConstructorArgs([$this->path])
+            ->onlyMethods(['withFileName'])
+            ->getMock();
+        $replacement = null;
+        $file->expects(self::once())->method('withFileName')
+            ->willReturnCallback(function (string $name) use (&$replacement): PhoreFile {
+                $replacement = $this->file->withFileName($name);
+                rename($replacement->getUri(), $this->dir . '/moved');
+                return $replacement->set_contents('unrelated');
+            });
+        $this->expectException(FileAccessException::class);
+        try {
+            (new AtomicFileWriter($file))->write('private');
+        } finally {
+            self::assertSame('unrelated', $replacement->get_contents());
+            self::assertSame('original', $this->file->get_contents());
+        }
     }
 
     public function testRejectsSymlinkTargetWithoutReplacingTheLink(): void
@@ -154,7 +237,7 @@ final class AtomicFileWriterTest extends TestCase
             PHP);
         self::assertSame(0, proc_close($process));
         self::assertSame('original', $this->file->get_contents());
-        self::assertFileDoesNotExist($this->temp);
+        self::assertSame([], glob($this->dir . '/' . $this->prefix . '*'));
     }
 
     public function testConcurrentWritersWaitForDirectoryLock(): void
@@ -181,7 +264,7 @@ final class AtomicFileWriterTest extends TestCase
             }
         }
         self::assertContains($this->file->get_contents(), [str_repeat('a', 65536), str_repeat('b', 65536)]);
-        self::assertFileDoesNotExist($this->temp);
+        self::assertSame([], glob($this->dir . '/' . $this->prefix . '*'));
     }
 
     private function startWriter(string $code, &$ready = null)

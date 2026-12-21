@@ -43,7 +43,8 @@ final class AtomicFileWriter
                 throw new FileAccessException("Atomic write requires a regular file, got link or special file '$path'.");
             }
 
-            $temp = $this->_prepare_temp_file($path);
+            $prefix = '.phore-atomic-' . substr(hash('sha256', basename($path)), 0, 24) . '-';
+            $this->_remove_stale_files($directory, $prefix);
             $stat = null;
             if (file_exists($path)) {
                 if ($ifChanged && $this->file->get_contents() === $contents) {
@@ -55,56 +56,92 @@ final class AtomicFileWriter
                     throw new FileAccessException("Cannot read owner and permissions of '$path'.");
                 }
             }
-            $this->_write_temp_file_and_rename($temp, $contents, $stat);
+            $this->_write_temp_file_and_rename($directory, $prefix, $contents, $stat);
         } finally {
             fclose($lock);
         }
     }
 
-    /**
-     * Reserviert unter dem Verzeichnis-Lock einen festen temporären Pfad je Ziel.
-     * Nach einem Abbruch dürfen nur eigene, einfach verlinkte reguläre Dateien
-     * an diesem reservierten Pfad entfernt werden, auch vor einem ifChanged-Treffer.
-     *
-     * @throws FileAccessException Bei einem unsicheren oder fremden Eintrag.
-     */
-    private function _prepare_temp_file(string $path): PhoreFile
+    /** Entfernt unter dem Verzeichnis-Lock nur eigene temporäre Dateien dieses Ziels. */
+    private function _remove_stale_files(string $directory, string $prefix): void
     {
-        $temp = $this->file->withFileName('.phore-atomic-' . hash('sha256', basename($path)), 'tmp');
-        $name = $temp->getFilesystemPathForOperation('atomic cleanup');
-        $stat = @lstat($name);
-        if ($stat !== false) {
-            if (($stat['mode'] & 0170000) !== 0100000
-                || $stat['nlink'] !== 1
-                || !$temp->isOwnedBy()) {
+        foreach (new \FilesystemIterator($directory) as $entry) {
+            $base = $entry->getFilename();
+            if (!str_starts_with($base, $prefix)
+                || !preg_match('/^[a-zA-Z0-9]{6,}$/D', substr($base, strlen($prefix)))) {
+                continue;
+            }
+
+            $temp = $this->file->withFileName($base);
+            $name = $temp->getFilesystemPathForOperation('atomic cleanup', false);
+            $stat = @lstat($name);
+            if (!$stat || ($stat['mode'] & 0170000) !== 0100000
+                || $stat['nlink'] !== 1 || !$temp->isOwnedBy()) {
                 throw new FileAccessException("Refusing to remove unsafe or foreign temporary file '$name'.");
             }
             $temp->unlink();
         }
-        return $temp;
+    }
+
+    /** Prüft die geöffnete Datei vor dem ersten Schreiben und erneut vor dem Austausch. */
+    private function _assert_same_file(string $name, array $expected, array|false $actual): void
+    {
+        if (!$actual || $actual['dev'] !== $expected['dev'] || $actual['ino'] !== $expected['ino']
+            || ($actual['mode'] & 0170000) !== 0100000 || $actual['nlink'] !== 1) {
+            throw new FileAccessException("Temporary file '$name' was replaced, linked or removed.");
+        }
     }
 
     /**
-     * Schreibt und synchronisiert die temporäre Datei unter dem Verzeichnis-Lock.
-     * Übernimmt Eigentümer, Gruppe und rwx-Rechte eines vorhandenen Ziels vor
-     * dem atomaren Austausch. Bei Fehlern wird die temporäre Datei aufgeräumt.
+     * Erstellt die Datei mit restriktiven Rechten direkt im Zielverzeichnis.
+     * Prüft beim erneuten Öffnen die Identität und ersetzt das Ziel erst nach
+     * erfolgreichem Schreiben, Synchronisieren und Übernehmen der Metadaten.
      *
      * @param array|null $stat Metadaten des bisherigen Ziels, null bei Neuanlage.
-     * @throws FilesystemException Wenn Schreiben, Rechteübernahme oder rename() scheitern.
+     * @throws FilesystemException Bei einem Verzeichniswechsel oder Schreibfehler.
      */
-    private function _write_temp_file_and_rename(PhoreFile $temp, string $contents, ?array $stat): void
-    {
-        $name = $temp->getFilesystemPathForOperation('atomic temporary file');
-        $stream = $temp->fopen('xb');
-        $created = $stream->fstat();
+    private function _write_temp_file_and_rename(
+        string $directory,
+        string $prefix,
+        string $contents,
+        ?array $stat
+    ): void {
+        $resolved = realpath($directory);
+        if ($resolved === false) {
+            throw new FileAccessException("Cannot resolve atomic write directory '$directory'.");
+        }
+        $name = @tempnam($resolved, $prefix);
+        if ($name === false) {
+            $cause = error_get_last()['message'] ?? 'unknown error';
+            throw new FileAccessException("Cannot create temporary file in '$directory': $cause");
+        }
+        $created = @lstat($name);
+        $stream = null;
         try {
+            // tempnam() kann ins System-Temp-Verzeichnis ausweichen.
+            if (realpath(dirname($name)) !== $resolved || !str_starts_with(basename($name), $prefix)) {
+                throw new FileAccessException("Unexpected temporary path '$name' for directory '$directory'.");
+            }
+            if (!$created || ($created['mode'] & 0170077) !== 0100000
+                || $created['nlink'] !== 1 || $created['size'] !== 0) {
+                throw new FileAccessException("Unsafe temporary file '$name' after tempnam().");
+            }
+            $temp = $this->file->withFileName(basename($name));
+            $stream = $temp->fopen('r+b');
+            $opened = $stream->fstat();
+            $this->_assert_same_file($name, $created, $opened);
+            if (($opened['mode'] & 0077) !== 0 || $opened['size'] !== 0) {
+                throw new FileAccessException("Temporary file '$name' has unexpected permissions or contents.");
+            }
             $mode = ($stat ?? $created)['mode'] & 0777;
-            $temp->chmod(0600);
             $stream->fwrite($contents, $written);
             if ($written !== strlen($contents)) {
                 throw new FileAccessException("Incomplete atomic write of '$name': wrote $written bytes.");
             }
             $stream->datasync();
+
+            clearstatcache(true, $name);
+            $this->_assert_same_file($name, $created, @lstat($name));
 
             // Eigentümer und Gruppe vor dem endgültigen Modus setzen.
             if ($stat !== null) {
@@ -118,20 +155,22 @@ final class AtomicFileWriter
 
             $source = $temp->getFilesystemPathForOperation('atomic rename source', false);
             $target = $this->file->getFilesystemPathForOperation('atomic rename target');
+            clearstatcache(true, $source);
+            $this->_assert_same_file($name, $created, @lstat($source));
             if (!@rename($source, $target)) {
                 $cause = error_get_last()['message'] ?? 'unknown error';
                 throw new FileAccessException("Cannot replace '$target' with '$source': $cause");
             }
             clearstatcache(true, $target);
         } finally {
-            if ($stream->isOpen()) {
+            if ($stream?->isOpen()) {
                 $stream->close();
             }
             clearstatcache(true, $name);
             $remaining = @lstat($name);
-            if ($remaining !== false && $remaining['dev'] === $created['dev']
+            if ($created && $remaining !== false && $remaining['dev'] === $created['dev']
                 && $remaining['ino'] === $created['ino']) {
-                $temp->unlink();
+                @unlink($name);
             }
         }
     }

@@ -281,8 +281,8 @@ class PhoreFile extends PhoreUri
      * Prefer atomic: true whenever possible to prevent data loss. If the write fails
      * or the process stops before rename(), the previous contents remain intact.
      * Atomic replacement requires a trusted, readable and writable local directory.
-     * For sensitive data, restrict directory access to trusted processes. A handle
-     * opened before chmod(0600) on the temporary file can read later writes.
+     * Atomic writes create private temporary files. New targets keep mode 0600
+     * or stricter permissions. Existing targets retain their ordinary mode bits.
      * Use the in-place default for symlinks or when the inode must be preserved.
      *
      * @param string $contents Complete new file contents.

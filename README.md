@@ -87,25 +87,25 @@ trusted, readable and writable local directory supporting flock and rename.
 Do not mix atomic replacements with concurrent in-place writes or appends
 to the same path. They use different locks.
 
-**Sensitive data:** Use atomic writes for secrets only in a directory
-accessible exclusively to trusted processes. PHP creates the temporary
-file with permissions determined by the process umask or inherited ACLs.
-Before the writer applies `0600`, another process may be able to open the
-empty file and later read the data through that handle. The final target's
-permissions do not close this window. A single write can expose data.
-Frequent writes give other processes more opportunities.
+**Sensitive data:** Use a trusted directory. PHP creates the temporary file
+with at most `0600`. The writer rejects a fallback to a different directory
+and verifies the file identity on reopen and before replacement. These checks
+cannot protect against arbitrary concurrent changes in an untrusted directory.
 
 Atomic writes reject symlink targets and special files. Existing targets must
 be writable. Owner, group and ordinary permission bits are preserved or the
-write fails. New files use normal creation permissions subject to umask.
+write fails. New atomic targets keep the private temporary file mode
+(`0600` or stricter). Set broader permissions explicitly if required.
 Open handles and other hard links still point to the old inode. ACLs, extended
 attributes and special mode bits are not copied. Use in-place writes when
 the inode must stay the same, for example for a bind-mounted file.
 
-There is no fallback to truncating the target. Each target reserves one sibling named
-`.phore-atomic-<SHA-256 of the target basename>.tmp`. Keep that namespace
-free of application files. A normal failure removes the temporary file.
-After a hard stop, the next atomic call for that target removes the leftover
+There is no fallback to truncating the target. Temporary names follow
+`.phore-atomic-<target>-<random>`. The target identifier is the first 24 hex
+characters of SHA-256 over the target basename alone. File contents never
+enter the name. PHP's `tempnam()` supplies the random suffix. Reserve this
+namespace exclusively for the writer. A normal failure removes the temporary file.
+After a hard stop, the next atomic call for that target removes matching leftovers
 under the directory lock, even when the content is unchanged. Recovery
 requires an effective UID check (ext-posix). Links, non-regular files and
 files owned by another user are left untouched and the write fails.
