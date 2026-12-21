@@ -18,6 +18,7 @@ use Phore\FileSystem\Exception\FileNotFoundException;
 use Phore\FileSystem\Exception\FileParsingException;
 use Phore\FileSystem\Exception\FilesystemException;
 use Phore\FileSystem\Exception\PathOutOfBoundsException;
+use Phore\FileSystem\Helper\AtomicFileWriter;
 use Phore\Hydrator\Ex\InvalidStructureException;
 
 
@@ -294,132 +295,13 @@ class PhoreFile extends PhoreUri
         bool $ifChanged = false
     ): self {
         if ($atomic) {
-            $this->_write_content_atomic($contents, $ifChanged);
+            (new AtomicFileWriter($this))->write($contents, $ifChanged);
         } else {
             $this->_write_content_locked($contents, ifChanged: $ifChanged);
         }
 
         return $this;
     }
-
-    /**
-     * Sperrt das Zielverzeichnis bis zum Abschluss des atomaren Schreibvorgangs.
-     * Prüft Ziel und Schreibrechte und überspringt bei $ifChanged identische Inhalte.
-     * Der Lock bleibt gültig, wenn rename() den Ziel-Inode austauscht.
-     *
-     * @throws FilesystemException Wenn Lock, Zielprüfung oder Austausch fehlschlagen.
-     * @see self::_write_temp_file_and_rename()
-     */
-    private function _write_content_atomic(string $contents, bool $ifChanged): void
-    {
-        $path = $this->getFilesystemPathForOperation('atomic write');
-        $directory = $this->filesystemContext->assertAccess(dirname($path), 'lock directory', false);
-
-        // Der Verzeichnis-Lock bleibt beim Austausch des Ziel-Inodes bestehen.
-        $lock = @fopen($directory, 're');
-        if (!$lock) {
-            throw new FileAccessException("Cannot open directory '$directory' for atomic write of '$path'.");
-        }
-        try {
-            if (!flock($lock, LOCK_EX)) {
-                throw new FileAccessException("Cannot lock '$directory' for atomic write of '$path'.");
-            }
-            clearstatcache(true);
-            $path = $this->getFilesystemPathForOperation('atomic write');
-            if (is_link($path) || (file_exists($path) && !is_file($path))) {
-                throw new FileAccessException("Atomic write requires a regular file, got link or special file '$path'.");
-            }
-
-            $temp = $this->_prepare_atomic_temp_file($path);
-            $stat = null;
-            if (file_exists($path)) {
-                if ($ifChanged && $this->get_contents() === $contents) {
-                    return;
-                }
-                $this->assertWritable();
-                $stat = $this->ownershipStat($path);
-            }
-            $this->_write_temp_file_and_rename($temp, $contents, $stat);
-        } finally {
-            fclose($lock);
-        }
-    }
-
-    /**
-     * Reserviert unter dem Verzeichnis-Lock einen festen temporären Pfad je Ziel.
-     * Nach einem Abbruch dürfen nur eigene, einfach verlinkte reguläre Dateien
-     * an diesem reservierten Pfad entfernt werden, auch vor einem ifChanged-Treffer.
-     *
-     * @throws FileAccessException Bei einem unsicheren oder fremden Eintrag.
-     */
-    private function _prepare_atomic_temp_file(string $path): self
-    {
-        $name = dirname($path) . '/.phore-atomic-' . hash('sha256', basename($path)) . '.tmp';
-        $temp = new self($name, __context: $this->filesystemContext);
-        $stat = @lstat($temp->getFilesystemPathForOperation('atomic cleanup'));
-        if ($stat !== false) {
-            if (($stat['mode'] & 0170000) !== 0100000
-                || $stat['nlink'] !== 1
-                || $stat['uid'] !== $this->effectiveUid()) {
-                throw new FileAccessException("Refusing to remove unsafe or foreign temporary file '$name'.");
-            }
-            $temp->unlink();
-        }
-        return $temp;
-    }
-
-    /**
-     * Schreibt und synchronisiert die temporäre Datei unter dem Verzeichnis-Lock.
-     * Übernimmt Eigentümer, Gruppe und rwx-Rechte eines vorhandenen Ziels vor
-     * dem atomaren Austausch. Bei Fehlern wird die temporäre Datei aufgeräumt.
-     *
-     * @param array|null $stat Metadaten des bisherigen Ziels, null bei Neuanlage.
-     * @throws FilesystemException Wenn Schreiben, Rechteübernahme oder rename() scheitern.
-     */
-    private function _write_temp_file_and_rename(self $temp, string $contents, ?array $stat): void
-    {
-        $name = $temp->getFilesystemPathForOperation('atomic temporary file');
-        $stream = $temp->fopen('xb');
-        $created = $stream->fstat();
-        try {
-            $mode = ($stat ?? $created)['mode'] & 0777;
-            $temp->chmod(0600);
-            $stream->fwrite($contents, $written);
-            if ($written !== strlen($contents)) {
-                throw new FileAccessException("Incomplete atomic write of '$name': wrote $written bytes.");
-            }
-            $stream->datasync();
-
-            // Eigentümer und Gruppe vor dem endgültigen Modus setzen.
-            if ($stat !== null) {
-                if (($created['uid'] !== $stat['uid'] && !@chown($name, $stat['uid']))
-                    || ($created['gid'] !== $stat['gid'] && !@chgrp($name, $stat['gid']))) {
-                    throw new FileAccessException("Cannot preserve owner or group for '$name'.");
-                }
-            }
-            $temp->chmod($mode);
-            $stream->close();
-
-            $source = $temp->getFilesystemPathForOperation('atomic rename source', false);
-            $target = $this->getFilesystemPathForOperation('atomic rename target');
-            if (!@rename($source, $target)) {
-                $cause = error_get_last()['message'] ?? 'unknown error';
-                throw new FileAccessException("Cannot replace '$target' with '$source': $cause");
-            }
-            clearstatcache(true, $target);
-        } finally {
-            if ($stream->isOpen()) {
-                $stream->close();
-            }
-            clearstatcache(true, $name);
-            $remaining = @lstat($name);
-            if ($remaining !== false && $remaining['dev'] === $created['dev']
-                && $remaining['ino'] === $created['ino']) {
-                $temp->unlink();
-            }
-        }
-    }
-
 
     public function chmod(int $mode): self
     {
