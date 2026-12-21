@@ -12,6 +12,25 @@ $file = $dir->withFileName('demo', 'txt')->set_contents("A\n")->append_content('
 $text = $file->get_contents();
 assert($text === "A\nB");
 
+// Optional: identische Inhalte überspringen, geänderte Dateien atomar ersetzen.
+$status = $dir->withFileName('status', 'txt');
+$status->set_contents('starting', atomic: true);
+$inode = fileinode($status->getUri());
+$status->set_contents('starting', atomic: true, ifChanged: true);
+clearstatcache();
+if (fileinode($status->getUri()) !== $inode) {
+    throw new \LogicException('Unchanged file was replaced');
+}
+$status->set_contents('ready', atomic: true, ifChanged: true);
+clearstatcache();
+if (fileinode($status->getUri()) === $inode || $status->get_contents() !== 'ready') {
+    throw new \LogicException('Expected atomic replacement');
+}
+
+// Ohne atomic bleibt der Inode auch bei Änderungen erhalten.
+$status->set_contents('stopped', ifChanged: true);
+assert($status->get_contents() === 'stopped');
+
 // null verwendet die effektive Prozess-UID; eine explizite UID ist ebenfalls möglich.
 $uid = posix_geteuid();
 assert($file->isOwnedBy());

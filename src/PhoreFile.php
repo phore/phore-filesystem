@@ -152,16 +152,26 @@ class PhoreFile extends PhoreUri
 
 
 
-    private function _write_content_locked ($content, bool $append = false)
+    private function _write_content_locked($content, bool $append = false, bool $ifChanged = false): void
     {
         $this->validate();
         $stream = $this->fopen("a+");
         $stream->flock(LOCK_EX);
-        if ($append === false)
-            $stream->truncate(0);
-        $stream->fwrite($content);
-        $stream->datasync();
-        $stream->close();
+        try {
+            if ($ifChanged) {
+                $stream->rewind();
+                if ($stream->getContents() === $content) {
+                    return;
+                }
+            }
+            if (!$append) {
+                $stream->truncate(0);
+            }
+            $stream->fwrite($content);
+            $stream->datasync();
+        } finally {
+            $stream->close();
+        }
     }
 
     /**
@@ -266,11 +276,107 @@ class PhoreFile extends PhoreUri
 
 
 
-    public function set_contents(string $contents): self
-    {
-        $this->_write_content_locked($contents);
+    /**
+     * Write bytes in place by default. Atomic replacement requires a trusted local
+     * directory and rejects symlinks. Identical bytes can skip either write path.
+     *
+     * @param string $contents Complete new file contents.
+     * @param bool $atomic Publish a fully written sibling with rename().
+     * @param bool $ifChanged Skip rewriting identical contents under the lock.
+     * @return self The same file object for chaining.
+     * @throws FilesystemException If validation, locking or writing fails.
+     * @example $file->set_contents('ready', atomic: true, ifChanged: true);
+     * @see self::append_content()
+     */
+    public function set_contents(
+        string $contents,
+        bool $atomic = false,
+        bool $ifChanged = false
+    ): self {
+        if ($atomic) {
+            $this->replaceContents($contents, $ifChanged);
+        } else {
+            $this->_write_content_locked($contents, ifChanged: $ifChanged);
+        }
 
         return $this;
+    }
+
+    private function replaceContents(string $contents, bool $ifChanged): void
+    {
+        $path = $this->getFilesystemPathForOperation('atomic write');
+        $directory = $this->filesystemContext->assertAccess(dirname($path), 'lock directory', false);
+
+        // Der Verzeichnis-Lock bleibt beim Austausch des Ziel-Inodes bestehen.
+        $lock = @fopen($directory, 're');
+        if (!$lock) {
+            throw new FileAccessException("Cannot open directory '$directory' for atomic write of '$path'.");
+        }
+        try {
+            if (!flock($lock, LOCK_EX)) {
+                throw new FileAccessException("Cannot lock '$directory' for atomic write of '$path'.");
+            }
+            clearstatcache(true);
+            $path = $this->getFilesystemPathForOperation('atomic write');
+            if (is_link($path) || (file_exists($path) && !is_file($path))) {
+                throw new FileAccessException("Atomic write requires a regular file, got link or special file '$path'.");
+            }
+
+            $stat = null;
+            if (file_exists($path)) {
+                if ($ifChanged && $this->get_contents() === $contents) {
+                    return;
+                }
+                $this->assertWritable();
+                $stat = $this->ownershipStat($path);
+            }
+            $this->installReplacement($path, $contents, $stat);
+        } finally {
+            fclose($lock);
+        }
+    }
+
+    private function installReplacement(string $path, string $contents, ?array $stat): void
+    {
+        // Exklusiv im selben Verzeichnis anlegen und die geerbten Restrictions beibehalten.
+        $name = dirname($path) . '/.phore-' . bin2hex(random_bytes(12)) . '.tmp';
+        $temp = new self($name, __context: $this->filesystemContext);
+        $stream = $temp->fopen('xb');
+        try {
+            $mode = ($stat ?? $stream->fstat())['mode'] & 0777;
+            $temp->chmod(0600);
+            $stream->fwrite($contents, $written);
+            if ($written !== strlen($contents)) {
+                throw new FileAccessException("Incomplete atomic write of '$path': wrote $written bytes.");
+            }
+            $stream->datasync();
+
+            // Eigentümer und Gruppe vor dem endgültigen Modus setzen.
+            if ($stat !== null) {
+                $current = $stream->fstat();
+                if (($current['uid'] !== $stat['uid'] && !@chown($name, $stat['uid']))
+                    || ($current['gid'] !== $stat['gid'] && !@chgrp($name, $stat['gid']))) {
+                    throw new FileAccessException("Cannot preserve owner or group for '$path'.");
+                }
+            }
+            $temp->chmod($mode);
+            $stream->close();
+
+            $source = $temp->getFilesystemPathForOperation('atomic rename source', false);
+            $target = $this->getFilesystemPathForOperation('atomic rename target');
+            if (!@rename($source, $target)) {
+                $cause = error_get_last()['message'] ?? 'unknown error';
+                throw new FileAccessException("Cannot replace '$target' with '$source': $cause");
+            }
+            clearstatcache(true, $target);
+        } finally {
+            if ($stream->isOpen()) {
+                $stream->close();
+            }
+            if (file_exists($name)) {
+                $temp->unlink();
+            }
+        }
     }
 
 

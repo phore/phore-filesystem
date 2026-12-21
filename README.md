@@ -64,6 +64,41 @@ echo phore_uri("/tmp")->withSubPath("./some/other/file")
 phore_uri("/tmp")->assertIsFile()->assertIsWritable();
 ```
 
+## Writing files
+
+```php
+$file = phore_file('/var/lib/app/status.txt');
+$file->set_contents('starting');
+$file->set_contents('ready', atomic: true, ifChanged: true);
+```
+
+The parent directory must exist. Both flags default to `false` and can be
+used independently. The method returns the same file object for chaining.
+
+| Option | Effect |
+| --- | --- |
+| `atomic: true` | Write and sync a temporary sibling, then replace the target with one rename. Readers opening the path see either the old or the complete new content. |
+| `ifChanged: true` | Compare bytes under the lock and skip rewriting identical content, preserving the modification time. A missing file is created even for empty content. |
+
+By default, writes lock and update the existing file in place, following
+symlinks subject to the configured restrictions. Atomic writes instead lock
+the parent directory, serializing atomic writers in that directory. Use a
+trusted, readable and writable local directory supporting flock and rename.
+Do not mix atomic replacements with concurrent in-place writes or appends
+to the same path. They use different locks.
+
+Atomic writes reject symlink targets and special files. Existing targets must
+be writable. Owner, group and ordinary permission bits are preserved or the
+write fails. New files use normal creation permissions subject to umask.
+Open handles and other hard links still point to the old inode. ACLs, extended
+attributes and special mode bits are not copied. Use in-place writes when
+the inode must stay the same, for example for a bind-mounted file.
+
+There is no fallback to truncating the target. Normal failures clean up the
+temporary file, but a killed process can leave a hidden `.phore-*.tmp` file.
+Atomic visibility does not guarantee persistence after power loss or enable
+the separate `requireAtomicContainment` security policy.
+
 ## Ownership and write permissions
 
 The following ownership methods belong to `PhoreFile`, not `PhoreUri`.
