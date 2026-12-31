@@ -947,16 +947,17 @@ class PhoreUri
     }
 
     /**
-     * Erzeugt unterhalb der aktuellen Basis eine Datei mit geprüftem Dateinamen.
+     * Erzeugt unterhalb der aktuellen Basis eine Datei mit geprüftem relativem Pfad.
      *
-     * Pfadseparatoren und NUL-Bytes im Dateinamen werden abgewiesen; die optionale
+     * Relative Unterverzeichnisse sind erlaubt; Backslashes und NUL-Bytes nicht. Die optionale
      * Extension muss alphanumerisch sein. Die Ableitung nutzt withSubPath() und
      * übernimmt damit dessen Root-, Symlink- und lokale Containment-Regeln.
      *
-     * @param string $filename Dateiname ohne Pfadseparatoren.
+     * @param string $filename Dateiname oder relativer Unterpfad.
      * @param string $fileExtension Optionale Extension ohne Punkt.
      * @return PhoreFile Abgeleitete Datei.
      * @throws \InvalidArgumentException Bei ungültigem Namen oder Extension.
+     * @throws PathOutOfBoundsException Bei ungültigem oder ausbrechendem Unterpfad.
      * @see self::withSubPath()
      * @example assert((string) phore_dir('/srv/app')->withFileName('index', 'html') === '/srv/app/index.html');
      */
@@ -964,7 +965,6 @@ class PhoreUri
     {
         if (
             $filename === ''
-            || str_contains($filename, '/')
             || str_contains($filename, '\\')
             || str_contains($filename, "\0")
         ) {

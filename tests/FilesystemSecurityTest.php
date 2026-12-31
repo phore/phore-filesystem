@@ -382,6 +382,51 @@ class FilesystemSecurityTest extends TestCase
         FilesystemOptions::fromAssoc(['rootDir' => '/srv/site/link/../docs']);
     }
 
+    public function testWithFileNameAcceptsRelativeObjectPaths(): void
+    {
+        $base = new PhoreTempDir();
+        $root = phore_dir($base, ['rootDir' => (string) $base]);
+        $file = $root->withFileName('nested/_main.yml');
+        $file->mkdir()->set_contents('content');
+
+        self::assertSame('content', $root->withSubPath('nested/_main.yml')->asFile()->get_contents());
+        self::assertSame((string) $base . '/subscriptions.csv', (string) $root->withFileName('subscriptions.csv'));
+        self::assertSame((string) $base . '/nested/item.yml', (string) $root->withFileName('nested/item', 'yml'));
+        self::assertSame((string) $base, $file->getFilesystemOptions()->rootDir);
+    }
+
+    public function testWithFileNameRejectsEscapingAndAbsolutePaths(): void
+    {
+        $base = new PhoreTempDir();
+        foreach (['../outside.yml', 'nested/../../outside.yml', '/outside.yml'] as $path) {
+            try {
+                $base->withFileName($path);
+                self::fail('Expected path to be rejected: ' . $path);
+            } catch (PathOutOfBoundsException $error) {
+                self::assertStringContainsString($path, $error->getMessage());
+            }
+        }
+    }
+
+    public function testWithFileNameRejectsSymlinkEscape(): void
+    {
+        $base = new PhoreTempDir();
+        $scope = $base->withSubPath('scope')->assertDirectory(true);
+        $outside = $base->withSubPath('outside')->assertDirectory(true);
+        $link = (string) $scope . '/external';
+
+        if (!@symlink((string) $outside, $link)) {
+            self::markTestSkipped('Symlinks are not available on this platform.');
+        }
+
+        try {
+            $this->expectException(PathOutOfBoundsException::class);
+            $scope->withFileName('external/secret.txt');
+        } finally {
+            @unlink($link);
+        }
+    }
+
     public function testFileExtensionCannotInjectPathSegmentsEvenWithStrictChecksDisabled(): void
     {
         $base = new PhoreTempDir();
