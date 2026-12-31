@@ -968,7 +968,11 @@ class PhoreUri
             || str_contains($filename, '\\')
             || str_contains($filename, "\0")
         ) {
-            throw new \InvalidArgumentException("Invalid filename '$filename'.");
+            throw new \InvalidArgumentException(
+                "Invalid filename '$filename' in withFileName(): "
+                . "Expected a non-empty filename without path separators or NUL bytes. "
+                . "Use withSubPath(...)->asFile() for relative file paths."
+            );
         }
         if ($fileExtension !== '' && !ctype_alnum($fileExtension)) {
             throw new \InvalidArgumentException(
